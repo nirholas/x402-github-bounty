@@ -264,8 +264,14 @@ app.post("/settle/:bountyId", async (req, res) => {
     res.status(409).json({ error: "ALREADY_CLOSED", message: `Bounty is ${bounty.status}` });
     return;
   }
-  if (typeof payoutAddress !== "string" || !/^0x[0-9a-fA-F]{40}$/.test(payoutAddress)) {
-    res.status(400).json({ error: "BAD_REQUEST", message: "payoutAddress must be a 0x EVM address" });
+  if (
+    typeof payoutAddress !== "string" ||
+    !(/^0x[0-9a-fA-F]{40}$/.test(payoutAddress) || /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(payoutAddress))
+  ) {
+    res.status(400).json({
+      error: "BAD_REQUEST",
+      message: "payoutAddress must be a Solana address (base58) or a 0x EVM address",
+    });
     return;
   }
 

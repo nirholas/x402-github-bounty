@@ -219,8 +219,7 @@ the canonical form sorts keys recursively before hashing.
 NETWORK=base
 FACILITATOR_URL=https://your-mainnet-facilitator.example
 
-# Solana rail → already mainnet by default
-SOLANA_NETWORK=mainnet-beta
+# Solana rail → already mainnet by default (only SOLANA_NETWORK=devnet changes it)
 SOLANA_RPC_URL=https://your-rpc-provider.example
 
 # your own addresses, or you are donating to the suite

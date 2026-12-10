@@ -89,7 +89,7 @@ the right thing. Marks the bounty `settled`; a second attempt returns `409`.
 |---|---|---|---|---|
 | `bountyId` | path | string | yes | The bounty being closed |
 | `settleKey` | body | string | yes | The secret returned once with the certificate; stored only as a hash |
-| `payoutAddress` | body | string | yes | `0x` + 40 hex — where you are sending the money |
+| `payoutAddress` | body | string | yes | Solana address (base58) or `0x` + 40 hex, where you are sending the money |
 | `prNumber` | body | integer | no | The merged PR being paid for, recorded in the receipt |
 
 **Response 200**

@@ -35,9 +35,15 @@ export const DEFAULT_SOLANA_PAY_TO = "WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3Ww
 /**
  * The facilitator's sponsor account: it co-signs Solana settlements as fee
  * payer so the buyer needs only USDC and no SOL for gas. A PUBLIC key, not a
- * secret, and not a payout address.
+ * secret, and not a payout address. These are the accounts the default Solana
+ * facilitator (PayAI) advertises per network at
+ * https://facilitator.payai.network/supported. A different
+ * SOLANA_FACILITATOR_URL needs its own SOLANA_FEE_PAYER.
  */
-const DEFAULT_SOLANA_FEE_PAYER = "2wKupLR9q6wXYppw8Gr2NvWxKBUqm4PPJKkQfoxHDBg4";
+const DEFAULT_SOLANA_FEE_PAYER: Record<"solana" | "solana-devnet", string> = {
+  solana: "CjNFTjvBhbJJd2B5ePPMHRLx1ELZpa8dwQgGL727eKww",
+  "solana-devnet": "2wKupLR9q6wXYppw8Gr2NvWxKBUqm4PPJKkQfoxHDBg4",
+};
 
 export interface PaywallOptions {
   /** Human name of this service, used in the 402 `description`. */
@@ -146,7 +152,8 @@ const EVM_FACILITATOR = process.env.FACILITATOR_URL ?? "https://x402.org/facilit
 const SOLANA_DEVNET = process.env.SOLANA_NETWORK === "devnet";
 const SOLANA_NETWORK = (SOLANA_DEVNET ? "solana-devnet" : "solana") as Network;
 const SOLANA_PAY_TO = process.env.SOLANA_PAY_TO_ADDRESS ?? DEFAULT_SOLANA_PAY_TO;
-const SOLANA_FEE_PAYER = process.env.SOLANA_FEE_PAYER ?? DEFAULT_SOLANA_FEE_PAYER;
+const SOLANA_FEE_PAYER =
+  process.env.SOLANA_FEE_PAYER || DEFAULT_SOLANA_FEE_PAYER[SOLANA_DEVNET ? "solana-devnet" : "solana"];
 // The reference x402.org facilitator only settles base-sepolia, so the Solana
 // rail defaults to PayAI's public facilitator (no API key required).
 const SOLANA_FACILITATOR = process.env.SOLANA_FACILITATOR_URL ?? "https://facilitator.payai.network";

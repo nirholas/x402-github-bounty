@@ -163,7 +163,7 @@ funder to close out would be a tax on doing the right thing.
 | field | type | required | rules |
 |---|---|---|---|
 | `settleKey` | string | yes | must hash to the stored `settleKeyHash` |
-| `payoutAddress` | string | yes | `0x` + 40 hex — where you are sending the money |
+| `payoutAddress` | string | yes | a Solana address (base58, 32 to 44 characters) or `0x` + 40 hex. Where you are sending the money. |
 | `prNumber` | integer | no | the merged PR being paid for, recorded in the receipt |
 
 ### Response 200
@@ -191,7 +191,7 @@ The bounty flips to `settled` and cannot be settled again.
 
 | status | `error` | cause |
 |---|---|---|
-| 400 | `BAD_REQUEST` | `payoutAddress` is not a `0x` EVM address |
+| 400 | `BAD_REQUEST` | `payoutAddress` is neither a Solana (base58) nor a `0x` EVM address |
 | 403 | `FORBIDDEN` | `settleKey` does not match |
 | 404 | `BOUNTY_NOT_FOUND` | unknown `bountyId` |
 | 409 | `ALREADY_CLOSED` | already `settled` or `expired` |
