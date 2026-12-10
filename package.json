@@ -1,7 +1,7 @@
 {
   "name": "x402-github-bounty",
   "version": "0.1.0",
-  "description": "Fund GitHub issues with x402 — signed bounty certificates, merged-PR verification reports, settlement receipts",
+  "description": "Self-hosted GitHub issue bounties for AI agents: signed certificates and merged-PR verification reports, paid in USDC on Solana or Base with x402. Non-custodial",
   "type": "module",
   "license": "Apache-2.0",
   "repository": {
@@ -21,7 +21,12 @@
     "github",
     "bounty",
     "open-source-funding",
-    "oss-bounties"
+    "oss-bounties",
+    "typescript",
+    "express",
+    "nodejs",
+    "x402-protocol",
+    "agent-payments"
   ],
   "scripts": {
     "dev": "tsx src/server.ts",
