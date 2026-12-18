@@ -1,5 +1,6 @@
 import "dotenv/config";
 import express from "express";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { randomUUID, randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -8,12 +9,14 @@ import {
   activeRails,
   usingSuiteDefaultPayTo,
   paymentReceipt,
+  onPaymentNotSettled,
   type RoutePrices,
 } from "./payments.js";
+import { facilitatorUrl, liveManifest } from "./x402.js";
 import { ROUTE_SCHEMAS } from "./schemas.js";
 import { parseIssueUrl, getIssue, findMergedPrs, GitHubError } from "./github.js";
 import { sign, verify as verifySignature, sha256 } from "./sign.js";
-import { putBounty, getBounty, listBounties, type BountyRecord } from "./store.js";
+import { putBounty, getBounty, listBounties, deleteBounty, type BountyRecord } from "./store.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, "..");
@@ -56,7 +59,9 @@ app.get("/", (_req, res) => {
     openapi: "/openapi.json",
     payment: {
       protocol: "x402",
+      x402Version: 2,
       note: "Pay in USDC on Base or Solana — your client picks the rail.",
+      facilitator: facilitatorUrl(),
       rails: activeRails(),
     },
     custody: "non-custodial — this service signs certificates and reports, it never holds bounty funds",
@@ -64,9 +69,19 @@ app.get("/", (_req, res) => {
   });
 });
 app.get("/health", (_req, res) => res.json({ ok: true, uptime: process.uptime() }));
-app.get("/.well-known/x402", (_req, res) =>
-  res.type("application/json").sendFile(path.join(ROOT, "public", ".well-known", "x402")),
-);
+// Discovery manifest with the live rails (networks, payTo, facilitator).
+const manifest = JSON.parse(
+  readFileSync(path.join(ROOT, "public", ".well-known", "x402"), "utf8"),
+) as Record<string, unknown>;
+app.get("/.well-known/x402", async (_req, res) => {
+  const live = await liveManifest(manifest);
+  const payment = live.payment as { facilitator: string; rails: unknown[] };
+  // The manifest also lists the facilitator and rails at the top level: keep
+  // them in step with the live config too.
+  res
+    .type("application/json")
+    .send(JSON.stringify({ ...live, facilitator: payment.facilitator, rails: payment.rails }, null, 2));
+});
 app.get("/skill.md", (_req, res) => res.type("text/markdown").sendFile(path.join(ROOT, "skill.md")));
 app.get("/openapi.json", (_req, res) => res.sendFile(path.join(ROOT, "openapi.json")));
 app.use(express.static(path.join(ROOT, "public")));
@@ -111,6 +126,13 @@ app.use(paywall(PAID_ROUTES, { service: "x402-github-bounty", descriptions: DESC
  * POST /bounties — $0.01
  * The purchased artifact is the signed bounty certificate itself, returned
  * immediately in the 200 body (iron rule: no pay-now-deliver-later).
+ *
+ * The payment settles after this handler answers, and only for a 2xx: a bad
+ * body, a pull-request URL, a closed or missing issue or a GitHub outage costs
+ * nothing. Nothing here moves money onward (the service is non-custodial), so
+ * it does not need to settle first. The bounty record is stored before the
+ * answer goes out, so if settlement then fails it is deleted again and the
+ * buyer gets a 402 (never the certificate or the settleKey).
  */
 app.post("/bounties", async (req, res) => {
   try {
@@ -172,6 +194,7 @@ app.post("/bounties", async (req, res) => {
       settleKeyHash: sha256(settleKey),
     };
     putBounty(record);
+    onPaymentNotSettled(res, () => deleteBounty(record.bountyId));
 
     res.json({
       certificate,
@@ -299,8 +322,9 @@ app.listen(PORT, () => {
   console.log(`\nx402-github-bounty listening on http://localhost:${PORT}`);
   console.log("Payment rails (USDC — the client picks):");
   for (const r of activeRails()) {
-    console.log(`  ${r.rail.padEnd(7)} ${r.network.padEnd(14)} \u2192 ${r.payTo}  via ${r.facilitator}`);
+    console.log(`  ${r.rail.padEnd(7)} ${r.network.padEnd(40)} → ${r.payTo}`);
   }
+  console.log(`  facilitator: ${facilitatorUrl()}`);
   if (usingSuiteDefaultPayTo()) {
     console.log(
       "  note: using suite default payTo — set PAY_TO_ADDRESS / SOLANA_PAY_TO_ADDRESS to receive funds yourself",

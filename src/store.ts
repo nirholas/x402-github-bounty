@@ -48,6 +48,14 @@ export function putBounty(rec: BountyRecord): void {
   save(all);
 }
 
+/** Remove a bounty (used to undo a mint whose payment did not settle). */
+export function deleteBounty(id: string): void {
+  const all = load();
+  if (!(id in all)) return;
+  delete all[id];
+  save(all);
+}
+
 export function getBounty(id: string): BountyRecord | null {
   const rec = load()[id] ?? null;
   if (rec && rec.status === "open" && new Date(rec.expiresAt).getTime() < Date.now()) {

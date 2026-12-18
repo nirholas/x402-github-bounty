@@ -42,8 +42,9 @@ npm run dev
 ```
 x402-github-bounty listening on http://localhost:4027
 Payment rails (USDC — the client picks):
-  evm     base-sepolia   → 0x40252CFDF8B20Ed757D61ff157719F33Ec332402  via https://x402.org/facilitator
-  solana  solana         → WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW  via https://facilitator.payai.network
+  evm     eip155:84532                             → 0x40252CFDF8B20Ed757D61ff157719F33Ec332402
+  solana  solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1  → WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW
+  facilitator: https://x402.org/facilitator
   note: using suite default payTo — set PAY_TO_ADDRESS / SOLANA_PAY_TO_ADDRESS to receive funds yourself
 GitHub API: authenticated (5,000 req/h)
 Routes:
@@ -64,20 +65,21 @@ curl -i -s -X POST localhost:4027/bounties \
 
 ```jsonc
 {
-  "x402Version": 1,
-  "error": "X-PAYMENT header is required",
+  "x402Version": 2,
+  "error": "PAYMENT-SIGNATURE header is required",
+  "resource": { "url": "…", "description": "…", "mimeType": "application/json" },
   "accepts": [
-    { "scheme": "exact", "network": "base-sepolia", "maxAmountRequired": "10000",
+    { "scheme": "exact", "network": "eip155:84532", "amount": "10000",
       "payTo": "0x40252CFDF8B20Ed757D61ff157719F33Ec332402",
       "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e", … },
-    { "scheme": "exact", "network": "solana", "maxAmountRequired": "10000",
+    { "scheme": "exact", "network": "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1", "amount": "10000",
       "payTo": "WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW",
-      "asset": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", … }
+      "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU", … }
   ]
 }
 ```
 
-`maxAmountRequired` is in USDC base units (6 decimals), so `"10000"` is **$0.01** — the mint
+`amount` is in USDC atomic units (6 decimals), so `"10000"` is **$0.01** — the mint
 fee. The `$25` you declared is not charged; see step 8.
 
 Two entries means two ways to pay for the identical artifact. Your client chooses.
@@ -99,8 +101,8 @@ npm run client
 
 ```
 ① Unpaid request → expect a dual-rail 402
-   accepts: base-sepolia   10000 base units USDC → 0x40252CF…
-   accepts: solana         10000 base units USDC → WwwuGbqH…
+   accepts: eip155:84532                               10000 atomic units USDC → 0x40252CF…
+   accepts: solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1    10000 atomic units USDC → WwwuGbqH…
 
 ② Minting a certificate from 0xYourWallet on Base Sepolia — $0.01
 
@@ -121,14 +123,14 @@ npm run client
 }
    signature: 9f2c…
    settleKey: b71e…   ← keep this secret, it closes the bounty
-   X-PAYMENT-RESPONSE: { success: true, rail: 'evm', transaction: '0x…' }
+   PAYMENT-RESPONSE: { success: true, transaction: '0x…', network: 'eip155:84532', payer: '0xYourWallet' }
 ```
 
-What happened server-side, in order: the paywall verified and settled your $0.01 through
-the facilitator; **then** the handler called GitHub to confirm the issue is real, is an issue
-and not a PR, and is still open; only then did it sign the certificate. Fail any of those
-checks and you get a 404 / 400 / 409 — the payment is the price of the check, and a real
-answer either way.
+What happened server-side, in order: the paywall verified your $0.01 payment with the
+facilitator; **then** the handler called GitHub to confirm the issue is real, is an issue
+and not a PR, and is still open; only then did it sign the certificate, and only after that
+did the payment settle. Fail any of those checks and you get a 404 / 400 / 409 and nothing is
+charged.
 
 ### The settleKey
 
@@ -139,7 +141,7 @@ put it somewhere durable now.
 ## 7. Buy proof that someone fixed it
 
 ```bash
-curl -s localhost:4027/verify/$BOUNTY_ID -H "X-PAYMENT: $PAID_2000" | jq .report
+curl -s localhost:4027/verify/$BOUNTY_ID -H "PAYMENT-SIGNATURE: $PAID_2000" | jq .report
 ```
 
 ```json
@@ -215,11 +217,10 @@ the canonical form sorts keys recursively before hashing.
 ## 10. Going to mainnet
 
 ```bash
-# EVM rail → Base mainnet
+# Both rails → mainnet (Solana follows NETWORK)
 NETWORK=base
-FACILITATOR_URL=https://your-mainnet-facilitator.example
-
-# Solana rail → already mainnet by default (only SOLANA_NETWORK=devnet changes it)
+# optional: the default on mainnet is https://facilitator.payai.network (free, no key)
+# FACILITATOR_URL=https://your-mainnet-facilitator.example
 SOLANA_RPC_URL=https://your-rpc-provider.example
 
 # your own addresses, or you are donating to the suite
@@ -235,8 +236,9 @@ GITHUB_TOKEN=<a token with public_repo>
 DATA_DIR=/var/lib/x402-bounty       # on a volume you back up
 ```
 
-`https://x402.org/facilitator` is a testnet convenience. For real money point
-`FACILITATOR_URL` at a mainnet-capable facilitator (Coinbase CDP's, or your own) — it
+`https://x402.org/facilitator` is a testnet convenience, so with `NETWORK=base` the server
+switches to PayAI's mainnet facilitator unless `FACILITATOR_URL` names another one (Coinbase
+CDP's, or your own) — it
 verifies signatures and broadcasts settlement, so choose it as deliberately as a payment
 processor.
 

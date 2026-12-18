@@ -29,36 +29,39 @@ curl -i -s -X POST localhost:4027/bounties \
 ```http
 HTTP/1.1 402 Payment Required
 Content-Type: application/json
+PAYMENT-REQUIRED: eyJ4NDAyVmVyc2lvbiI6Miwi…
 ```
+
+The `PAYMENT-REQUIRED` header is the base64 of the same object the body carries (x402 v2):
 
 ```jsonc
 {
-  "x402Version": 1,
-  "error": "X-PAYMENT header is required",
+  "x402Version": 2,
+  "error": "PAYMENT-SIGNATURE header is required",
+  "resource": {
+    "url": "http://localhost:4027/bounties",
+    "description": "Mint a signed bounty certificate against a live-verified open GitHub issue",
+    "mimeType": "application/json",
+    "serviceName": "x402-github-bounty"
+  },
   "accepts": [
     {
       "scheme": "exact",
-      "network": "base-sepolia",
-      "maxAmountRequired": "10000",             // 10000 base units = $0.01 USDC (6 dp)
-      "resource": "http://localhost:4027/bounties",
-      "description": "Mint a signed bounty certificate against a live-verified open GitHub issue",
-      "mimeType": "application/json",
+      "network": "eip155:84532",
+      "amount": "10000",             // 10000 atomic units = $0.01 USDC (6 dp)
       "payTo": "0x40252CFDF8B20Ed757D61ff157719F33Ec332402",
-      "maxTimeoutSeconds": 60,
+      "maxTimeoutSeconds": 120,
       "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
       "extra": { "name": "USDC", "version": "2" }
     },
     {
       "scheme": "exact",
-      "network": "solana",
-      "maxAmountRequired": "10000",
-      "resource": "http://localhost:4027/bounties",
-      "description": "Mint a signed bounty certificate against a live-verified open GitHub issue",
-      "mimeType": "application/json",
+      "network": "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1",
+      "amount": "10000",
       "payTo": "WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW",
-      "maxTimeoutSeconds": 60,
-      "asset": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-      "extra": { "name": "USD Coin", "decimals": 6, "feePayer": "2wKupLR9q6wXYppw8Gr2NvWxKBUqm4PPJKkQfoxHDBg4" }
+      "maxTimeoutSeconds": 120,
+      "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
+      "extra": { "feePayer": "<the facilitator's fee payer>" }
     }
   ]
 }
@@ -72,21 +75,22 @@ Just the rails:
 ```bash
 curl -s -X POST localhost:4027/bounties -H 'content-type: application/json' \
   -d '{"issueUrl":"https://github.com/nodejs/node/issues/1","amount":25}' \
-  | jq '.accepts[] | {network, asset, payTo, maxAmountRequired}'
+  | jq '.accepts[] | {network, asset, payTo, amount}'
 ```
 
 ## 2. Build the payment
 
-`X-PAYMENT` is base64 of a JSON payload proving you authorised exactly
-`maxAmountRequired` to `payTo` on the rail you chose.
+`PAYMENT-SIGNATURE` is base64 of an x402 v2 `PaymentPayload` (it echoes the `accepts` entry
+you picked in `accepted`) proving you authorised exactly
+`amount` to `payTo` on the rail you chose.
 
 **EVM rail** — an EIP-3009 `transferWithAuthorization` signature:
 
 ```jsonc
 {
-  "x402Version": 1,
-  "scheme": "exact",
-  "network": "base-sepolia",
+  "x402Version": 2,
+  "resource": { "url": "…", … },
+  "accepted": { "scheme": "exact", "network": "eip155:84532", "amount": "…", … },
   "payload": {
     "signature": "0x…",
     "authorization": {
@@ -102,11 +106,11 @@ curl -s -X POST localhost:4027/bounties -H 'content-type: application/json' \
 ```
 
 **Solana rail** — a signed SPL `transferChecked` transaction, base64, in the same envelope.
-`@three-ws/x402-payment-modal/server` builds and encodes it (`prepareSolanaCheckout` → sign
-→ `encodeX402Payment`).
+The fee payer is `extra.feePayer`. `ExactSvmScheme` from `@x402/svm/exact/client` builds
+and signs it for you.
 
 ```bash
-X_PAYMENT=$(printf '%s' "$PAYLOAD_JSON" | base64 -w0)
+PAYMENT_SIGNATURE=$(printf '%s' "$PAYLOAD_JSON" | base64 -w0)
 ```
 
 Worth doing by hand once. After that:
@@ -120,13 +124,13 @@ PRIVATE_KEY=0xyourTestnetKey npm run client
 ```bash
 curl -i -s -X POST localhost:4027/bounties \
   -H 'content-type: application/json' \
-  -H "X-PAYMENT: $X_PAYMENT" \
+  -H "PAYMENT-SIGNATURE: $PAYMENT_SIGNATURE" \
   -d '{"issueUrl":"https://github.com/nodejs/node/issues/1","amount":25,"funder":"0xYourWallet"}'
 ```
 
 ```http
 HTTP/1.1 200 OK
-X-PAYMENT-RESPONSE: eyJzdWNjZXNzIjp0cnVlLCJyYWlsIjoiZXZtIiwi…
+PAYMENT-RESPONSE: eyJzdWNjZXNzIjp0cnVlLCJ0cmFuc2FjdGlvbiI6…
 ```
 
 ```json
@@ -149,7 +153,7 @@ X-PAYMENT-RESPONSE: eyJzdWNjZXNzIjp0cnVlLCJyYWlsIjoiZXZtIiwi…
   "algorithm": "HMAC-SHA256 over canonical JSON",
   "settleKey": "b71e…",
   "verifyUrl": "/verify/0f0c4b9e-…",
-  "receipt": { "success": true, "rail": "evm", "network": "base-sepolia", "transaction": "0x…" }
+  "receipt": { "success": true, "rail": "evm", "network": "eip155:84532", "transaction": null, "payer": "0x…", "amount": "…" }
 }
 ```
 
@@ -159,7 +163,7 @@ already closed, you would have got a 404 / 400 / 409 instead — and no certific
 ## 4. Buy a verification report — $0.002
 
 ```bash
-curl -s localhost:4027/verify/$BOUNTY_ID -H "X-PAYMENT: $X_PAYMENT_2000" | jq .report
+curl -s localhost:4027/verify/$BOUNTY_ID -H "PAYMENT-SIGNATURE: $PAYMENT_SIGNATURE_2000" | jq .report
 ```
 
 ```json
@@ -180,7 +184,7 @@ curl -s localhost:4027/verify/$BOUNTY_ID -H "X-PAYMENT: $X_PAYMENT_2000" | jq .r
 }
 ```
 
-The price is separate ($0.002 → `maxAmountRequired: "2000"`), so it needs its own payment.
+The price is separate ($0.002 → `amount: "2000"`), so it needs its own payment.
 
 ## 5. Settle — free
 
@@ -221,10 +225,11 @@ Change one byte of the payload and `valid` flips to `false`.
 
 | what you sent | you get |
 |---|---|
-| no header on a paid route | 402, `error: "X-PAYMENT header is required"` |
-| garbage header | 402, `error: "invalid X-PAYMENT header: …"` |
+| no header on a paid route | 402, `error: "PAYMENT-SIGNATURE header is required"` |
+| garbage header | 402, `error: "invalid PAYMENT-SIGNATURE header: …"` |
 | a rail we don't take | 402, `error: "unsupported rail: …"` |
 | short-paid or expired authorisation | 402, `error:` the facilitator's `invalidReason` |
+| valid payment, but settlement fails | 402, `error:` the facilitator's `errorReason`, no content |
 | an issue URL that isn't one | 400, `INVALID_ISSUE_URL` |
 | a PR URL instead of an issue | 400, `NOT_AN_ISSUE` |
 | an issue that is already closed | 409, `ISSUE_CLOSED` |

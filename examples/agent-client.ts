@@ -6,14 +6,16 @@
  * ① show the raw dual-rail 402   ② mint a certificate ($0.01)
  * ③ buy a verification report ($0.002)   ④ settle (free) when eligible
  *
- * `wrapFetchWithPayment` catches each 402, picks the EVM requirement out of the
- * dual-rail `accepts` array, signs an EIP-3009 authorisation for the exact
- * amount, and retries with `X-PAYMENT`. The Solana rail is shown at the bottom.
+ * `wrapFetchWithPayment` from the official `@x402/fetch` client (x402 v2) catches
+ * each 402, reads the `PAYMENT-REQUIRED` header, picks the EVM requirement out of
+ * the dual-rail `accepts` array, signs an EIP-3009 authorisation for the exact
+ * amount, and retries with `PAYMENT-SIGNATURE`. The payment settles only if the
+ * route answers below 400. The Solana rail is shown at the bottom.
  */
-import { createWalletClient, http, publicActions } from "viem";
+import { decodePaymentRequiredHeader, decodePaymentResponseHeader } from "@x402/core/http";
+import { ExactEvmScheme } from "@x402/evm/exact/client";
+import { wrapFetchWithPayment, x402Client } from "@x402/fetch";
 import { privateKeyToAccount } from "viem/accounts";
-import { base, baseSepolia } from "viem/chains";
-import { wrapFetchWithPayment, decodeXPaymentResponse } from "x402-fetch";
 
 const BASE_URL = process.env.BASE_URL ?? "http://localhost:4027";
 const ISSUE_URL = process.env.ISSUE_URL ?? "https://github.com/expressjs/express/issues/5555";
@@ -26,12 +28,10 @@ async function showChallenge(): Promise<void> {
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ issueUrl: ISSUE_URL, amount: 25 }),
   });
-  const body = await res.json();
   console.log(`   HTTP ${res.status}`);
-  for (const a of body.accepts ?? []) {
-    console.log(
-      `   accepts: ${String(a.network).padEnd(14)} ${a.maxAmountRequired} base units USDC → ${a.payTo}`,
-    );
+  const header = res.headers.get("PAYMENT-REQUIRED");
+  for (const a of header ? decodePaymentRequiredHeader(header).accepts : []) {
+    console.log(`   accepts: ${a.network.padEnd(42)} ${a.amount} atomic units USDC → ${a.payTo}`);
   }
 }
 
@@ -46,13 +46,12 @@ async function main(): Promise<void> {
     return;
   }
 
-  const chain = process.env.NETWORK === "base" ? base : baseSepolia;
   const account = privateKeyToAccount(PRIVATE_KEY);
-  const wallet = createWalletClient({ account, chain, transport: http() }).extend(publicActions);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const pay = wrapFetchWithPayment(fetch, wallet as any);
+  // "eip155:*" covers Base and Base Sepolia: the server's 402 says which one.
+  const client = new x402Client().register("eip155:*", new ExactEvmScheme(account));
+  const pay = wrapFetchWithPayment(fetch, client);
 
-  console.log(`\n② Minting a certificate from ${account.address} on ${chain.name} — $0.01`);
+  console.log(`\n② Minting a certificate from ${account.address} — $0.01`);
   const created = await pay(`${BASE_URL}/bounties`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -63,21 +62,27 @@ async function main(): Promise<void> {
       terms: "Payable to the author of the first merged PR that closes this issue.",
     }),
   });
-  const cert = await created.json();
+  const cert = (await created.json()) as {
+    certificate: { bountyId: string } & Record<string, unknown>;
+    signature: string;
+    settleKey: string;
+  };
   if (!created.ok) throw new Error(`mint failed: ${created.status} ${JSON.stringify(cert)}`);
 
   console.log("\n   the artifact — a signed bounty certificate:");
   console.log(JSON.stringify(cert.certificate, null, 2));
   console.log(`   signature: ${cert.signature}`);
   console.log(`   settleKey: ${cert.settleKey}   ← keep this secret, it closes the bounty`);
-  const r1 = created.headers.get("x-payment-response");
-  if (r1) console.log("   X-PAYMENT-RESPONSE:", decodeXPaymentResponse(r1));
+  const r1 = created.headers.get("PAYMENT-RESPONSE");
+  if (r1) console.log("   PAYMENT-RESPONSE:", decodePaymentResponseHeader(r1));
 
   const bountyId: string = cert.certificate.bountyId;
 
   console.log(`\n③ Buying a verification report for ${bountyId} — $0.002`);
   const verified = await pay(`${BASE_URL}/verify/${bountyId}`);
-  const verification = await verified.json();
+  const verification = (await verified.json()) as {
+    report: { eligible: boolean; eligibleReason: string; mergedPrs: { number: number }[] } & Record<string, unknown>;
+  };
   if (!verified.ok) throw new Error(`verify failed: ${verified.status}`);
   console.log(JSON.stringify(verification.report, null, 2));
 
@@ -87,7 +92,7 @@ async function main(): Promise<void> {
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ payload: cert.certificate, signature: cert.signature }),
   });
-  console.log(`   certificate signature valid: ${(await check.json()).valid}`);
+  console.log(`   certificate signature valid: ${((await check.json()) as { valid: boolean }).valid}`);
 
   if (verification.report.eligible) {
     console.log(`\n④ Settling ${bountyId} — free`);
@@ -118,41 +123,26 @@ main().catch((err) => {
 /* ---------------------------------------------------------------------------
  * Paying on the SOLANA rail instead
  * ---------------------------------------------------------------------------
- * The same 402 carries a `solana` entry. Pick it, build the SPL transferChecked
- * to `payTo` for `maxAmountRequired` base units of the USDC mint, sign it, and
- * base64 the x402 envelope into `X-PAYMENT`:
+ * The same 402 carries a Solana entry (Solana Devnet next to Base Sepolia,
+ * Solana mainnet next to Base). Register the official SVM scheme next to (or
+ * instead of) the EVM one; the client picks whichever rail it has a signer for.
+ * The facilitator's fee payer (`extra.feePayer`) covers the SOL network fee, so
+ * the buyer spends USDC only.
  *
- *   import {
- *     prepareSolanaCheckout,
- *     encodeX402Payment,
- *   } from "@three-ws/x402-payment-modal/server";
+ *   import { ExactSvmScheme } from "@x402/svm/exact/client";
+ *   import { createKeyPairSignerFromBytes } from "@solana/kit";
+ *   import { base58 } from "@scure/base";
  *
- *   const challenge = await (await fetch(`${BASE_URL}/bounties`, { method: "POST", … })).json();
- *   const accept    = challenge.accepts.find((a: any) => a.network.startsWith("solana"));
- *
- *   const { tx_base64 } = await prepareSolanaCheckout({ accept, buyer: myPubkey });
- *   const signed        = await wallet.signTransaction(tx_base64);   // Phantom, Solflare, a keypair
- *   const { x_payment } = encodeX402Payment({
- *     accept,
- *     signedTxBase64: signed,
- *     resourceUrl: `${BASE_URL}/bounties`,
- *   });
- *
- *   await fetch(`${BASE_URL}/bounties`, {
- *     method: "POST",
- *     headers: { "content-type": "application/json", "X-PAYMENT": x_payment },
- *     body: JSON.stringify({ issueUrl: ISSUE_URL, amount: 25 }),
- *   });
- *
- * The fee payer in `accept.extra.feePayer` sponsors the SOL network fee, so the
- * buyer spends USDC only.
+ *   const signer = await createKeyPairSignerFromBytes(base58.decode(process.env.SOLANA_PRIVATE_KEY!));
+ *   const client = new x402Client().register("solana:*", new ExactSvmScheme(signer));
+ *   const pay = wrapFetchWithPayment(fetch, client);
  *
  * ---------------------------------------------------------------------------
  * The raw dual-rail 402, for reference
  * ---------------------------------------------------------------------------
  *   $ curl -s -X POST localhost:4027/bounties -H 'content-type: application/json' \
  *       -d '{"issueUrl":"https://github.com/nodejs/node/issues/1","amount":25}' \
- *     | jq '.accepts[] | {network, payTo, maxAmountRequired}'
- *   { "network": "base-sepolia", "payTo": "0x40252CFDF8B20Ed757D61ff157719F33Ec332402", "maxAmountRequired": "10000" }
- *   { "network": "solana",       "payTo": "WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW", "maxAmountRequired": "10000" }
+ *     | jq '.accepts[] | {network, payTo, amount}'
+ *   { "network": "eip155:84532", "payTo": "0x40252CFDF8B20Ed757D61ff157719F33Ec332402", "amount": "10000" }
+ *   { "network": "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1", "payTo": "WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW", "amount": "10000" }
  */

@@ -9,19 +9,28 @@ Give Claude the ability to fund issues and verify merged PRs, paying per call fr
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { wrapFetchWithPayment } from "x402-fetch";
-import { createWalletClient, http, publicActions } from "viem";
+import { ExactEvmScheme } from "@x402/evm/exact/client";
+import { wrapFetchWithPayment, x402Client } from "@x402/fetch";
 import { privateKeyToAccount } from "viem/accounts";
-import { baseSepolia } from "viem/chains";
 
 const BASE_URL = process.env.X402_BOUNTY_URL || "http://localhost:4027";
 
 // One wallet, reused for every purchase. Its balance IS the agent's spending
 // cap — fund it with what you are willing to let Claude spend, and no more.
 const account = privateKeyToAccount(process.env.PRIVATE_KEY as `0x${string}`);
-const wallet = createWalletClient({ account, chain: baseSepolia, transport: http() })
-  .extend(publicActions);
-const payFetch = wrapFetchWithPayment(fetch, wallet as never);
+const client = new x402Client().register("eip155:*", new ExactEvmScheme(account));
+
+// Optional hard cap per session, checked before each payment is signed. v2
+// receipts carry no amount, so the cap reads the requirement before signing.
+let spentMicros = 0n;
+const CAP_MICROS = 100_000n; // $0.10 in USDC atomic units
+client.onBeforePaymentCreation(async ({ selectedRequirements }) => {
+  const amount = BigInt(selectedRequirements.amount);
+  if (spentMicros + amount > CAP_MICROS) return { abort: true, reason: "x402 spend cap reached" };
+  spentMicros += amount;
+});
+
+const payFetch = wrapFetchWithPayment(fetch, client);
 
 const server = new McpServer({ name: "x402-github-bounty", version: "0.1.0" });
 
@@ -98,7 +107,8 @@ await server.connect(new StdioServerTransport());
   thing that can close the bounty. Persist it outside the conversation.
 - **The pledge is yours to honour.** Nothing in this stack moves the $50. `settle` records
   the payout; you make it.
-- **Solana rail.** Swap `wrapFetchWithPayment` for a Solana x402 client if the agent's
-  wallet lives on Solana — the service accepts either and the tool code is unchanged.
+- **Solana rail.** Register `ExactSvmScheme` from `@x402/svm/exact/client` for `"solana:*"` on
+  the same `x402Client` if the agent's wallet lives on Solana — the service accepts either and
+  the tool code is unchanged.
 - **Discovery.** An agent that can read [`skill.md`](../skill.md) or `GET /.well-known/x402`
   can write this wrapper itself.

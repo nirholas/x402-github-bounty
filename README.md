@@ -20,12 +20,12 @@ Ask without paying and you get the dual-rail challenge:
 curl -s -X POST localhost:4027/bounties \
   -H 'content-type: application/json' \
   -d '{"issueUrl":"https://github.com/nodejs/node/issues/1","amount":25}' \
-  | jq '.accepts[] | {network, payTo, maxAmountRequired}'
+  | jq '.accepts[] | {network, payTo, amount}'
 ```
 
 ```json
-{ "network": "base-sepolia", "payTo": "0x40252CFDF8B20Ed757D61ff157719F33Ec332402", "maxAmountRequired": "10000" }
-{ "network": "solana",       "payTo": "WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW", "maxAmountRequired": "10000" }
+{ "network": "eip155:84532", "payTo": "0x40252CFDF8B20Ed757D61ff157719F33Ec332402", "amount": "10000" }
+{ "network": "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1", "payTo": "WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW", "amount": "10000" }
 ```
 
 Pay and you get the certificate (a Base Sepolia wallet with test USDC from [faucet.circle.com](https://faucet.circle.com)):
@@ -36,16 +36,16 @@ PRIVATE_KEY=0xyourTestnetKey npm run client
 
 ## Which network is live
 
-Every 402 lists both rails and the client picks one. The shipped defaults are not symmetric:
+Every 402 lists both rails and the client picks one. The service speaks x402 v2: the challenge is in the `PAYMENT-REQUIRED` header (and the body), networks are CAIP-2 ids, the payment goes in `PAYMENT-SIGNATURE` and the receipt comes back in `PAYMENT-RESPONSE`. A v1 `X-PAYMENT` header is refused with a 402 that says to upgrade.
 
-| Rail | Default network | Facilitator | Switch with |
-|---|---|---|---|
-| Solana | `solana` (**mainnet**; `solana-devnet` only when `SOLANA_NETWORK=devnet`) | `facilitator.payai.network` (`SOLANA_FACILITATOR_URL`) | `SOLANA_NETWORK`, `SOLANA_PAY_TO_ADDRESS`, `SOLANA_FEE_PAYER` |
-| Base | `base-sepolia` (test USDC; `base` when `NETWORK=base`) | `x402.org/facilitator` (`FACILITATOR_URL`) | `NETWORK`, `PAY_TO_ADDRESS` |
+| Rail | Default network | Switch with |
+|---|---|---|
+| Base | Base Sepolia `eip155:84532` (test USDC; Base `eip155:8453` when `NETWORK=base`) | `NETWORK`, `PAY_TO_ADDRESS` |
+| Solana | Solana Devnet `solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1` (follows `NETWORK`: Solana mainnet `solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp` when `NETWORK=base`) | `SOLANA_NETWORK`, `SOLANA_PAY_TO_ADDRESS` |
 
-`.env.example` pre-fills the x402 Suite's public receive addresses so the demo boots with zero setup. A Solana payment to an unmodified checkout is therefore real USDC sent to `WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW`. Set both `*_PAY_TO_ADDRESS` variables to be paid yourself, or `SOLANA_NETWORK=devnet` for a testnet-only run. The x402.org facilitator settles Base Sepolia only, so Base mainnet needs a different `FACILITATOR_URL`.
+Both rails default to test networks, so an unmodified server takes test USDC only. One facilitator settles both rails: `https://x402.org/facilitator` on testnets (it settles only Base Sepolia and Solana Devnet) and `https://facilitator.payai.network` on mainnet; override with `FACILITATOR_URL`. At startup the server reads the facilitator's `/supported` list and leaves out of the 402 any rail it cannot settle. `.env.example` pre-fills the x402 Suite's public receive addresses so the demo boots with zero setup; set both `*_PAY_TO_ADDRESS` variables to be paid yourself.
 
-On Solana the facilitator's sponsor account pays the SOL network fee (`extra.feePayer` in the 402, PayAI's published account for the selected network by default; set `SOLANA_FEE_PAYER` if you change the Solana facilitator), so a payer needs only USDC.
+On Solana the facilitator's fee payer pays the SOL network fee (`extra.feePayer` in the 402, read from the facilitator's `/supported` list), so a payer needs only USDC.
 
 ## What you get
 
@@ -58,7 +58,7 @@ On Solana the facilitator's sponsor account pays the SOL network fee (`extra.fee
 
 Every paid route returns its artifact in the 200 body. Nothing is queued.
 
-**Payment settles before validation.** The paywall verifies and settles the USDC before the handler runs. A request whose issue does not exist (404), is a pull request (400), is already closed (409), or whose `bountyId` is unknown (404), or a GitHub rate-limit error (502), is still charged. There is no refund path in this service.
+**Payment settles only on success.** The paywall verifies the payment, runs the handler, and settles only if it answered below 400. A request whose issue does not exist (404), is a pull request (400), is already closed (409), or whose `bountyId` is unknown (404), or a GitHub rate-limit error (502), settles nothing and carries no `PAYMENT-RESPONSE`. If settlement fails after a certificate was minted, the bounty record is deleted again and the buyer gets a 402 instead of the certificate.
 
 ## Non-custodial
 
@@ -70,15 +70,16 @@ A signature proves this deployment observed that GitHub state at that time. It d
 
 ```
 funder --POST /bounties {issueUrl, amount}--> server
-       <--402 + accepts:[ Solana USDC, Base USDC ]--
+       <--402 + PAYMENT-REQUIRED: accepts [ Base USDC, Solana USDC ]--
        (client picks a rail and signs $0.01)
-       --POST /bounties + X-PAYMENT---------> server
-                                              |- facilitator: verify, then settle
-                                              '- GitHub API: is this issue real and open?
-       <--200 + signed certificate + settleKey + X-PAYMENT-RESPONSE--
+       --POST /bounties + PAYMENT-SIGNATURE--> server
+                                              |- facilitator: verify
+                                              |- GitHub API: is this issue real and open?
+                                              '- facilitator: settle, only if the answer is < 400
+       <--200 + signed certificate + settleKey + PAYMENT-RESPONSE--
 ```
 
-The 402 body is `x402Version: 1`, scheme `exact`, `maxTimeoutSeconds: 60`. Later, anyone can buy the verification report; only the holder of `settleKey` can close the bounty. Eligibility in a report means the issue is closed, at least one merged PR cross-references it, and the bounty is still `open`. It is a signal, not an on-chain judgement.
+The 402 is `x402Version: 2`, scheme `exact`, `maxTimeoutSeconds: 120`, with the route's input and output schemas in `extensions.bazaar`. Later, anyone can buy the verification report; only the holder of `settleKey` can close the bounty. Eligibility in a report means the issue is closed, at least one merged PR cross-references it, and the bounty is still `open`. It is a signal, not an on-chain judgement.
 
 ## Signed artifacts
 
@@ -114,16 +115,16 @@ A TypeScript Express service (Apache-2.0) with two paid routes, `POST /bounties`
 No. It is non-custodial. The amount in a certificate is a pledge, and the funder pays the claimant directly. `POST /settle/:bountyId` only records the payout in a signed receipt and flips the bounty to `settled`.
 
 ### How does an AI agent fund a GitHub issue with it?
-The agent sends `POST /bounties` with an `issueUrl` and `amount`, receives the 402, signs a $0.01 USDC payment on Solana or Base with an x402 client such as `x402-fetch`, and retries. It gets the certificate and a `settleKey` to keep.
+The agent sends `POST /bounties` with an `issueUrl` and `amount`, receives the 402, signs a $0.01 USDC payment on Solana or Base with an x402 v2 client such as `@x402/fetch`, and retries with `PAYMENT-SIGNATURE`. It gets the certificate and a `settleKey` to keep.
 
 ### How does it decide a bounty is claimable?
 `GET /verify/:bountyId` reads the issue and its timeline from GitHub. `eligible` is true when the issue is closed, a merged PR cross-references it, and the bounty is still `open`. It does not check that the PR actually fixes the issue.
 
 ### Which chains does it use, and is it testnet by default?
-USDC on Solana and Base. Base defaults to Base Sepolia (test USDC), but Solana defaults to mainnet, so a Solana payment to an unmodified demo is real money. Set `SOLANA_NETWORK=devnet` for testnet only. See [Which network is live](#which-network-is-live).
+USDC on Solana and Base. Both default to test networks (Base Sepolia and Solana Devnet), so a payment to an unmodified demo is test USDC. `NETWORK=base` moves both rails to mainnet, which is real money. See [Which network is live](#which-network-is-live).
 
 ### Am I charged if the issue does not exist or the request is invalid?
-Yes. Payment settles before the handler runs, so a 400, 404, 409 or 502 after payment is not refunded.
+No. The payment settles only after the handler answered below 400, so a 400, 404, 409 or 502 costs nothing.
 
 ### Can I verify a certificate without paying?
 Yes, `POST /check-signature` is free, but only the issuing deployment (same `SIGNING_SECRET`) can say a signature is valid.

@@ -129,43 +129,53 @@ pay and to whom.
 
 ## Payment
 
-This service speaks [x402](https://x402.org) (HTTP 402 Payment Required). Every paid route
-answers an unpaid request with a 402 whose `accepts` array carries **two rails — USDC on
-Base (EVM) and USDC on Solana. Your client picks whichever it can sign.**
+This service speaks **x402 v2** (HTTP 402 Payment Required). Every paid route answers an
+unpaid request with a 402 whose `PaymentRequired` object (in the `PAYMENT-REQUIRED` header,
+base64, and as the JSON body) carries **two rails — USDC on Base (EVM) and USDC on Solana.
+Your client picks whichever it can sign.**
 
 ```jsonc
 {
-  "x402Version": 1,
-  "error": "X-PAYMENT header is required",
+  "x402Version": 2,
+  "error": "PAYMENT-SIGNATURE header is required",
+  "resource": { "url": "http://localhost:4027/bounties", "mimeType": "application/json",
+    "description": "Mint a signed bounty certificate against a live-verified open GitHub issue", "serviceName": "x402-github-bounty" },
   "accepts": [
-    { "scheme": "exact", "network": "base-sepolia", "maxAmountRequired": "10000",
+    { "scheme": "exact", "network": "eip155:84532", "amount": "10000",
       "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
       "payTo": "0x40252CFDF8B20Ed757D61ff157719F33Ec332402",
-      "resource": "http://localhost:4027/bounties", "mimeType": "application/json",
-      "maxTimeoutSeconds": 60, "extra": { "name": "USDC", "version": "2" } },
-    { "scheme": "exact", "network": "solana", "maxAmountRequired": "10000",
-      "asset": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "maxTimeoutSeconds": 120, "extra": { "name": "USDC", "version": "2" } },
+    { "scheme": "exact", "network": "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1", "amount": "10000",
+      "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
       "payTo": "WwwuGbqHrwF5RG89KhUbmRWEvjnRH9k5kVM5p7T3WwW",
-      "resource": "http://localhost:4027/bounties", "mimeType": "application/json",
-      "maxTimeoutSeconds": 60,
-      "extra": { "name": "USD Coin", "decimals": 6, "feePayer": "2wKupLR9q6wXYppw8Gr2NvWxKBUqm4PPJKkQfoxHDBg4" } }
-  ]
+      "maxTimeoutSeconds": 120, "extra": { "feePayer": "<the facilitator's fee payer>" } }
+  ],
+  "extensions": { "bazaar": { "info": { "input": { … }, "output": { … } }, "schema": { … } } }
 }
 ```
 
-- **Asset**: USDC (6 decimals) on both rails · **scheme**: `exact`
-- **Invocation contract:** every accept also carries `outputSchema.input` (how to build the
-  request — method, query/path params, JSON body fields) and `outputSchema.output` (the JSON
-  Schema of the 200 body). Both are elided above for readability and both are generated from
-  `openapi.json`, so an agent can plan and call the route from the challenge alone.
-- **Networks**: `base-sepolia` (default) or `base`; `solana` (default) or `solana-devnet`
-- **Facilitators**: `https://x402.org/facilitator` (EVM) and `https://facilitator.payai.network`
-  (Solana) — the reference x402.org facilitator only settles Base Sepolia
-- **How to pay**: any x402 client. `x402-fetch` + `viem` on the EVM rail; on Solana build the
-  SPL `transferChecked` (the fee is sponsored by `extra.feePayer`, so you need no SOL), sign
-  it, and base64 the envelope into `X-PAYMENT`.
-- **Receipt**: paid responses carry `X-PAYMENT-RESPONSE` (base64 JSON with `rail`, `network`,
-  `transaction`, `payer`, `amount`) and repeat it inline as `receipt`.
+- **Protocol:** x402 v2, scheme `exact` · **Asset:** USDC (6 decimals) on both rails;
+  `amount` is in atomic units. A v1 `X-PAYMENT` header is refused with a 402 that says to
+  resend in `PAYMENT-SIGNATURE`.
+- **Invocation contract:** the challenge carries the Bazaar discovery extension
+  (`extensions.bazaar`): `info.input` (how to build the request) and `info.output` (an
+  example of the 200 body), with JSON Schemas for both. They are elided above and generated
+  from `openapi.json`, so an agent can plan and call the route from the challenge alone.
+- **Networks** (CAIP-2): `eip155:84532` Base Sepolia (default) or `eip155:8453` Base;
+  `solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1` Solana Devnet (default) or
+  `solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp` Solana mainnet. Solana follows the EVM side, so
+  both rails default to test networks.
+- **Facilitator:** one for both rails — `https://x402.org/facilitator` on testnets,
+  `https://facilitator.payai.network` on mainnet; override with `FACILITATOR_URL`.
+- **How to pay:** any x402 v2 client. `@x402/fetch` with `ExactEvmScheme` from
+  `@x402/evm/exact/client` (and a `viem` account) on the EVM rail, or `ExactSvmScheme` from
+  `@x402/svm/exact/client` on Solana (the fee is paid by `extra.feePayer`, so you need no SOL).
+- **When you are charged:** the payment is verified, the route runs, and it settles only if
+  the route answered below 400. A bad body, a pull-request URL, a missing or closed issue (400/404/409) or a GitHub failure (502) costs nothing.
+- **Receipt:** paid responses carry `PAYMENT-RESPONSE` (base64 JSON: `success`,
+  `transaction`, `network`, `payer`). The body repeats the payment inline as `receipt`
+  (`rail`, `network`, `payer`, `amount`, `asset`); its `transaction` is `null` because
+  settlement happens after the body is built — read the hash from the header.
 
 ## What the price buys, and what it does not
 
@@ -194,7 +204,9 @@ Signatures are only as trustworthy as the deployment that issued them: a certifi
 | Status | Code | Meaning |
 | --- | --- | --- |
 | 400 | `BAD_REQUEST` / `INVALID_ISSUE_URL` / `NOT_AN_ISSUE` | Malformed input |
-| 402 | — | Payment required or rejected; body is the dual-rail challenge with `error` explaining why |
+| 402 | — | Payment required, rejected or not settled; body (and `PAYMENT-REQUIRED`) is the dual-rail challenge with `error` explaining why |
+
+None of the 4xx/5xx answers on a paid route is charged: the payment settles only after the route answered below 400.
 | 403 | `FORBIDDEN` | settleKey mismatch |
 | 404 | `ISSUE_NOT_FOUND` / `BOUNTY_NOT_FOUND` | No such issue/bounty |
 | 409 | `ISSUE_CLOSED` / `ALREADY_CLOSED` | State conflict |
